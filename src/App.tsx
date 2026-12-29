@@ -34,6 +34,22 @@ type Product = {
 }
 
 function App() {
+    // Подключение Telegram Mini App
+  useEffect(() => {
+    const webApp = window.Telegram?.WebApp
+
+    if (!webApp) {
+      console.log('POLLAZ открыт в обычном браузере')
+      return
+    }
+
+    webApp.ready()
+    webApp.expand()
+
+    console.log('POLLAZ подключён к Telegram')
+    console.log('Платформа:', webApp.platform)
+    console.log('Пользователь:', webApp.initDataUnsafe?.user)
+  }, [])
   const [adminEmail, setAdminEmail] = useState('')
   const [adminPassword, setAdminPassword] = useState('')
   const [isAdmin, setIsAdmin] = useState(false)
