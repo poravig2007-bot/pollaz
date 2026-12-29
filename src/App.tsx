@@ -469,8 +469,7 @@ function App() {
     checkAdminSession()
 
     const { data: { subscription } } =
-      supabase.auth.onAuthStateChange((event) => {
-        if (event === 'SIGNED_OUT' && active) {
+      supabase.auth.onAuthStateChange((event: string) => {        if (event === 'SIGNED_OUT' && active) {
           setIsAdmin(false)
           setPage('home')
         }
