@@ -83,6 +83,16 @@ function App() {
   const [selectedImageIndex, setSelectedImageIndex] = useState(0)
   const [isImageZoomOpen, setIsImageZoomOpen] = useState(false)
   const [cart, setCart] = useState<Product[]>([])
+  const [telegramUser, setTelegramUser] = useState<{
+    id: number
+    first_name: string
+    username?: string | null
+  } | null>(null)
+  const [telegramAuthLoading, setTelegramAuthLoading] = useState(true)
+  const [telegramAuthError, setTelegramAuthError] = useState('')
+  const [customerOrders, setCustomerOrders] = useState<any[]>([])
+  const [customerOrdersLoading, setCustomerOrdersLoading] = useState(false)
+  const [customerOrdersError, setCustomerOrdersError] = useState('')
   const [favoriteIds, setFavoriteIds] = useState<string[]>(() => {
     try {
       const saved = localStorage.getItem('pollaz_favorites')
@@ -101,6 +111,97 @@ function App() {
   }, [favoriteIds])
 
   const favoriteProducts = products.filter((product) => favoriteIds.includes(String(product.id)))
+
+  // Проверяем Telegram initData на сервере. initDataUnsafe не используем как источник доверия.
+  useEffect(() => {
+    let active = true
+
+    async function authenticateTelegram() {
+      const initData = window.Telegram?.WebApp?.initData
+
+      if (!initData) {
+        if (active) {
+          setTelegramAuthError('Откройте POLLAZ через Telegram.')
+          setTelegramAuthLoading(false)
+        }
+        return
+      }
+
+      try {
+        const { data, error } = await supabase.functions.invoke('telegram-auth', {
+          body: { initData },
+        })
+
+        if (error) throw error
+        if (!data?.success || !data?.user?.id) {
+          throw new Error(data?.error || 'Не удалось подтвердить Telegram аккаунт.')
+        }
+
+        if (active) {
+          setTelegramUser({
+            id: Number(data.user.id),
+            first_name: data.user.first_name || 'Пользователь',
+            username: data.user.username || null,
+          })
+          setTelegramAuthError('')
+        }
+      } catch (error: any) {
+        console.error('Ошибка авторизации Telegram:', error)
+        if (active) {
+          setTelegramAuthError(error.message || 'Не удалось подключить Telegram.')
+        }
+      } finally {
+        if (active) setTelegramAuthLoading(false)
+      }
+    }
+
+    authenticateTelegram()
+
+    return () => {
+      active = false
+    }
+  }, [])
+
+  // Заказы загружаются только для подтверждённого Telegram-пользователя.
+  useEffect(() => {
+    if (page !== 'profile' || !telegramUser) return
+
+    let active = true
+
+    async function loadCustomerOrders() {
+      setCustomerOrdersLoading(true)
+      setCustomerOrdersError('')
+
+      try {
+        const initData = window.Telegram?.WebApp?.initData
+        if (!initData) throw new Error('Откройте POLLAZ через Telegram.')
+
+        const { data, error } = await supabase.functions.invoke('telegram-orders', {
+          body: { action: 'list', initData },
+        })
+
+        if (error) throw error
+        if (!data?.success) {
+          throw new Error(data?.error || 'Не удалось загрузить ваши заказы.')
+        }
+
+        if (active) setCustomerOrders(Array.isArray(data.orders) ? data.orders : [])
+      } catch (error: any) {
+        console.error('Ошибка загрузки заказов покупателя:', error)
+        if (active) {
+          setCustomerOrdersError(error.message || 'Не удалось загрузить ваши заказы.')
+        }
+      } finally {
+        if (active) setCustomerOrdersLoading(false)
+      }
+    }
+
+    loadCustomerOrders()
+
+    return () => {
+      active = false
+    }
+  }, [page, telegramUser])
 
   function toggleFavorite(product: Product) {
     const id = String(product.id)
@@ -609,24 +710,42 @@ function App() {
       return
     }
 
+    const initData = window.Telegram?.WebApp?.initData
+    if (!initData || !telegramUser) {
+      alert('Откройте POLLAZ через Telegram и дождитесь подключения аккаунта.')
+      return
+    }
+
+    if (deliveryMethod === 'Доставка' && !deliveryAddress.trim()) {
+      alert('Укажите адрес доставки.')
+      return
+    }
+
     setIsSubmittingOrder(true)
 
     try {
-      const { data, error } = await supabase.rpc('create_order', {
-        p_customer_name: customerName.trim(),
-        p_contact: orderContact.trim(),
-        p_delivery_method: deliveryMethod,
-        p_delivery_address: deliveryAddress.trim(),
-        p_comment: orderComment.trim(),
-        p_items: cart.map((product) => ({
-          product_id: String(product.id),
-          quantity: 1
-        }))
+      const { data, error } = await supabase.functions.invoke('telegram-orders', {
+        body: {
+          action: 'create',
+          initData,
+          customerName: customerName.trim(),
+          contact: orderContact.trim(),
+          deliveryMethod,
+          deliveryAddress: deliveryAddress.trim(),
+          comment: orderComment.trim(),
+          items: cart.map((product) => ({
+            product_id: String(product.id),
+            quantity: 1,
+          })),
+        },
       })
 
       if (error) throw error
+      if (!data?.success || !data?.orderId) {
+        throw new Error(data?.error || 'Не удалось оформить заказ.')
+      }
 
-      alert(`Заказ успешно оформлен! Номер: ${data}`)
+      alert(`Заказ успешно оформлен! Номер: ${data.orderId}`)
 
       setCart([])
       setCustomerName('')
@@ -634,7 +753,9 @@ function App() {
       setDeliveryAddress('')
       setOrderComment('')
       setDeliveryMethod('Самовывоз')
-      setPage('home')
+      setCustomerOrdersError('')
+      setPage('profile')
+      window.scrollTo({ top: 0, behavior: 'smooth' })
     } catch (error: any) {
       console.error('Ошибка оформления заказа:', error)
       alert(error.message || 'Не удалось оформить заказ')
@@ -1309,15 +1430,102 @@ function App() {
 
             <div className="profile-card">
               <div className="profile-avatar">P</div>
-              <h2>Мой аккаунт</h2>
-              <p>После подключения Telegram здесь появятся ваши данные.</p>
+              <h2>
+                {telegramAuthLoading
+                  ? 'Загрузка аккаунта...'
+                  : telegramUser?.first_name || 'Мой аккаунт'}
+              </h2>
+              <p>
+                {telegramUser
+                  ? (telegramUser.username ? `@${telegramUser.username}` : 'Telegram подключён')
+                  : telegramAuthError || 'Telegram не подключён'}
+              </p>
             </div>
 
             <div className="profile-menu">
               <div>Мои заявки <span>→</span></div>
-              <div>Мои заказы <span>→</span></div>
+              <div>Мои заказы <span>↓</span></div>
               <div>Поддержка <span>→</span></div>
             </div>
+
+            <section className="favorites-section">
+              <div className="section-heading">
+                <div>
+                  <div className="eyebrow">ORDER HISTORY</div>
+                  <h2>Мои заказы <span className="favorites-count">{customerOrders.length}</span></h2>
+                </div>
+              </div>
+
+              {telegramAuthLoading ? (
+                <div className="profile-card">Подключаем Telegram...</div>
+              ) : !telegramUser ? (
+                <div className="profile-card">
+                  <h3>Telegram не подключён</h3>
+                  <p>{telegramAuthError || 'Откройте приложение через Telegram, чтобы увидеть свои заказы.'}</p>
+                </div>
+              ) : customerOrdersLoading ? (
+                <div className="profile-card">Загружаем ваши заказы...</div>
+              ) : customerOrdersError ? (
+                <div className="admin-orders-error">{customerOrdersError}</div>
+              ) : customerOrders.length === 0 ? (
+                <div className="profile-card">
+                  <h3>Заказов пока нет</h3>
+                  <p>Оформленные вами заказы появятся здесь.</p>
+                  <button className="submit-button" onClick={() => setPage('shop')}>
+                    Перейти в магазин →
+                  </button>
+                </div>
+              ) : (
+                <div className="admin-orders-list">
+                  {customerOrders.map((order: any) => (
+                    <article className="admin-order-card" key={order.id}>
+                      <div className="admin-order-top">
+                        <div>
+                          <span className="admin-order-number">МОЙ ЗАКАЗ</span>
+                          <h2>#{String(order.id).slice(0, 8)}</h2>
+                        </div>
+                        <strong className="admin-order-total">
+                          {Number(order.total || 0).toLocaleString('ru-RU')} ₽
+                        </strong>
+                      </div>
+
+                      <div className="admin-order-customer">
+                        <p>
+                          <span>Статус:</span>{' '}
+                          {({
+                            new: 'Новый',
+                            confirmed: 'Подтверждён',
+                            processing: 'В обработке',
+                            completed: 'Выполнен',
+                            cancelled: 'Отменён',
+                          } as Record<string, string>)[order.status] || order.status || 'Не указан'}
+                        </p>
+                        <p><span>Получение:</span> {order.delivery_method || 'Не указано'}</p>
+                        {order.created_at && (
+                          <p><span>Дата:</span> {new Date(order.created_at).toLocaleString('ru-RU')}</p>
+                        )}
+                      </div>
+
+                      <div className="admin-order-items">
+                        <strong>Товары</strong>
+                        {!Array.isArray(order.items) || order.items.length === 0 ? (
+                          <p>Состав заказа не найден.</p>
+                        ) : (
+                          order.items.map((item: any, index: number) => (
+                            <div className="admin-order-item" key={item.id || `${order.id}-${index}`}>
+                              <span>{item.product_name || 'Товар'} × {item.quantity || 1}</span>
+                              <strong>
+                                {(Number(item.price || 0) * Number(item.quantity || 1)).toLocaleString('ru-RU')} ₽
+                              </strong>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
 
             <section className="favorites-section">
               <div className="section-heading">
